@@ -37,6 +37,7 @@ AI_CLICHES = (
     "注入强劲动能",
 )
 HALFWIDTH_CJK_RE = re.compile(r"[\u4e00-\u9fff][,()\"'!]|[,()\"'!][\u4e00-\u9fff]")
+HAN_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def set_run_fonts(run, font_size_pt: float, bold: bool = False, is_ascii: bool = False) -> None:
@@ -139,17 +140,29 @@ def parse_input_lines(raw_text: str):
     return title, salutation, body, ending, detected_author, detected_date
 
 
-def lint_report(salutation: str, body: list[str], ending: str) -> list[str]:
+def lint_report(
+    salutation: str,
+    body: list[str],
+    ending: str,
+    min_chars: int = 1500,
+    max_chars: int = 2200,
+    count_mode: str = "all",
+) -> list[str]:
     warnings = []
     if salutation != "敬爱的党组织：":
         warnings.append(f"称呼为「{salutation}」，规范建议统一为「敬爱的党组织：」。")
 
     full_body = "\n".join(body)
-    total_chars = len(re.sub(r"\s+", "", full_body + ending))
-    if total_chars < 1500:
-        warnings.append(f"正文字数为 {total_chars} 字，低于 1500 字下限。")
-    elif total_chars > 2200:
-        warnings.append(f"正文字数为 {total_chars} 字，高于 2200 字常规区间。")
+    body_and_ending = full_body + ending
+    total_chars = len(re.sub(r"\s+", "", body_and_ending))
+    pure_han_chars = len(HAN_CHAR_RE.findall(body_and_ending))
+    measured = pure_han_chars if count_mode == "han" else total_chars
+    unit_label = "纯汉字" if count_mode == "han" else "正文字数"
+
+    if measured < min_chars:
+        warnings.append(f"{unit_label}为 {measured} 字，低于 {min_chars} 字下限。")
+    elif measured > max_chars:
+        warnings.append(f"{unit_label}为 {measured} 字，高于 {max_chars} 字上限。")
 
     for i, p in enumerate(body, 1):
         if HEADING_RE.match(p):
@@ -351,6 +364,24 @@ def main() -> int:
         default=18.0,
         help="Title font size in pt (default: 18 小二)",
     )
+    parser.add_argument(
+        "--min-chars",
+        type=int,
+        default=1500,
+        help="Minimum character count threshold for lint (default: 1500)",
+    )
+    parser.add_argument(
+        "--max-chars",
+        type=int,
+        default=2200,
+        help="Maximum character count threshold for lint (default: 2200)",
+    )
+    parser.add_argument(
+        "--count-mode",
+        choices=("all", "han"),
+        default="all",
+        help="Character counting mode for lint: 'all' (non-whitespace) or 'han' (pure Chinese characters)",
+    )
     args = parser.parse_args()
 
     in_path = Path(args.input)
@@ -370,23 +401,41 @@ def main() -> int:
     include_signature = not args.no_signature
 
     out_path = Path(args.output)
-    build_docx(
-        output_path=out_path,
-        title=title,
-        salutation=salutation,
-        body=body,
-        ending=ending,
-        author=author,
-        date_str=date_str,
-        include_signature=include_signature,
-        font_size_pt=args.font_size,
-        title_size_pt=args.title_size,
-    )
+    try:
+        build_docx(
+            output_path=out_path,
+            title=title,
+            salutation=salutation,
+            body=body,
+            ending=ending,
+            author=author,
+            date_str=date_str,
+            include_signature=include_signature,
+            font_size_pt=args.font_size,
+            title_size_pt=args.title_size,
+        )
+    except PermissionError:
+        print(
+            f"ERROR: Cannot write to {out_path} (file may be open in Word/WPS; close it or use a new path).",
+            file=sys.stderr,
+        )
+        return 1
 
-    body_chars = len(re.sub(r"\s+", "", "".join(body) + ending))
-    warnings = lint_report(salutation, body, ending)
+    body_and_ending = "".join(body) + ending
+    body_chars = len(re.sub(r"\s+", "", body_and_ending))
+    pure_han_chars = len(HAN_CHAR_RE.findall(body_and_ending))
+    warnings = lint_report(
+        salutation,
+        body,
+        ending,
+        min_chars=args.min_chars,
+        max_chars=args.max_chars,
+        count_mode=args.count_mode,
+    )
     print(f"OK: Generated {out_path}")
-    print(f"Stats: {len(body)} body paragraphs, {body_chars} chars (body + ending)")
+    print(
+        f"Stats: {len(body)} body paragraphs, {body_chars} chars / {pure_han_chars} pure Han chars (body + ending)"
+    )
     if warnings:
         print("Lint Warnings:")
         for w in warnings:
